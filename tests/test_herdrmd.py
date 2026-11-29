@@ -509,6 +509,25 @@ for import_line in (b"@~/old-setup/herdr.md", b"@~/.herdr-md/herdr.md", b"@~/oth
           and actual.count(BEGIN) == 1 and b"(live import" in actual, r.stderr)
 open(cl_path, "wb").write(cl0)
 
+# Final-verification blockers.
+cfg0 = open(CFG, "rb").read()
+os.makedirs(os.path.join(APP, "data"), exist_ok=True)
+draft_src = os.path.join(APP, "data", "herdr-md-draft-src.md")  # a custom source that looks like a draft
+open(draft_src, "w", encoding="utf-8").write("# custom source\n\n## Active work\n\n## Shared log\n")
+c = json.loads(cfg0.decode("utf-8-sig")); c["source"] = draft_src
+open(CFG, "w", encoding="utf-8").write(json.dumps(c))
+r = run([PY, STORE, "save", draft_src, draft_src, "0" * 64])
+check("Blocker 1: the source passed as a draft is refused and never deleted",
+      r.returncode == 2 and "source file itself" in r.stdout and os.path.exists(draft_src), r.stdout)
+open(CFG, "wb").write(cfg0)
+
+before = rd(SRC)
+d = json.loads(run([PY, STORE, "read"]).stdout)
+big = "\x01" * 1_400_000  # 1.4 MB on disk (< 2 MiB) but ~8.4 MB as JSON (> 7 MiB reply cap)
+r, p = save(big, d["path"], d["sha"])
+check("Blocker 2: text the panel couldn't read back is not saved",
+      r.returncode == 2 and "read back" in r.stdout and rd(SRC) == before and not os.path.exists(p), r.stdout[-300:])
+
 if os.name == "nt":
     installer = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                  os.path.join(REPO, "install.ps1")]

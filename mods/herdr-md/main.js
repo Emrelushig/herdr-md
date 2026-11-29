@@ -13,6 +13,13 @@ const dirOf = (p) => (p ? p.replace(/\\/g, "/").replace(/\/[^/]*$/, "") : null);
 // python3 on macOS/Linux; on Windows python3 is often a store stub, so also try python and py -3.
 const PYTHONS = [["python3"], ["python"], ["py", "-3"]];
 const PY_CHECK = ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)"];
+// sync.py prints one "[herdr.md] <path>: <error>" line per failed target: keep every name visible
+// (first lines, each shortened) instead of cutting the text from one end.
+const errorLines = (text) => {
+  const lines = String(text || "").trim().split("\n").map(l => l.replace(/^\[herdr\.md\]\s*/, "").trim()).filter(Boolean);
+  const shown = lines.slice(0, 6).map(l => (l.length > 110 ? l.slice(0, 107) + "…" : l));
+  return shown.join("\n") + (lines.length > 6 ? `\n… and ${lines.length - 6} more` : "");
+};
 
 export default class HerdrMd extends View {
   init(_props, cx) {
@@ -212,7 +219,7 @@ export default class HerdrMd extends View {
       const r = await this.py([SCRIPTS() + "/sync.py"]);
       const out = (r.stdout || "").trim();
       this.status = prefix + (out || (r.code === 0 ? "Synced" : "Sync failed"));
-      if (r.code !== 0) notify({ title: prefix ? "herdr.md saved, some agents not updated" : "herdr.md sync had errors", body: (r.stderr || out).trim().slice(-400), level: prefix ? "warning" : "error" });
+      if (r.code !== 0) notify({ title: prefix ? "herdr.md saved, some agents not updated" : "herdr.md sync had errors", body: errorLines(r.stderr || out), level: prefix ? "warning" : "error" });
     } catch (e) {
       this.status = prefix + "Sync failed";
       notify({ title: "herdr.md sync failed", body: String(e.message || e), level: "error" });

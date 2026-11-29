@@ -63,7 +63,9 @@ def read(cfg):
 
 def save(cfg, draft_path, loaded_path, expected_sha):
     problem = draft_problem(draft_path)
-    if problem:
+    if not problem and same_file(draft_path, source_real(cfg)):
+        problem = "it is the source file itself"
+    if problem:  # refused drafts are never deleted
         return out({"error": f"draft refused ({problem}); not saved"}, 2)
     try:  # from here the draft is ours: it is deleted on every exit path
         if os.path.getsize(draft_path) > MAX_SOURCE:
@@ -74,6 +76,10 @@ def save(cfg, draft_path, loaded_path, expected_sha):
         except sync.MarkerError as e:
             return out({"error": f"not saved: {e}"}, 2)
         real = source_real(cfg)  # one resolved path for the check, the read and the write
+        # Never save what the panel could not read back (read's JSON reply has a size cap).
+        probe = json.dumps({"text": draft.text, "sha": "0" * 64, "path": real}, ensure_ascii=False)
+        if len(probe.encode("utf-8")) >= MAX_REPLY:
+            return out({"error": "not saved: the text is too large for the panel to read back (7 MiB reply limit); shorten it"}, 2)
         with locked():
             if not same_file(loaded_path, real):
                 return out({"conflict": True, "reason": "the source file changed (config.json 'source')", "sha": ""}, 3)
