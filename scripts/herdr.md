@@ -5,7 +5,7 @@ Your AGENTS.md / GEMINI.md holds a COPY of it (refreshed on every sync, log trim
 To add a lasting fact or rule, edit the SOURCE file (or the herdr.md panel in Herdr), never the copy.
 
 ## Shared working rhythm (everyone follows it)
-Log tool: `python ~/.herdr-md/log.py <command>` (your name comes from HERDR_AGENT, or pass `--agent <name>`)
+Log tool: `python ~/.herdr-md/log.py <command>` (or `python3`; your name comes from HERDR_AGENT, or pass `--agent <name>` — required for writing)
 1. Before starting: `log.py show` — see who is working on what; if someone holds the same files, coordinate.
 2. When you start: `log.py start "task — files/folder you will touch"`
 3. Important decision/finding: `log.py note "one line"` (anything another agent should know)

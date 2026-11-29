@@ -1,14 +1,27 @@
-# herdr.md installer (Windows PowerShell)
+# herdr.md installer (Windows PowerShell 5.1+ / PowerShell 7)
 # - scripts  -> ~/.herdr-md          (your herdr.md and config.json are never overwritten)
-# - mod      -> ~/.config/herdr-app/mods/herdr-md
+# - mod      -> $env:HERDR_APP_HOME or ~/.config/herdr-app, in mods/herdr-md
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $dest = Join-Path $HOME '.herdr-md'
 $app = if ($env:HERDR_APP_HOME) { $env:HERDR_APP_HOME } else { Join-Path $HOME '.config\herdr-app' }
 $mod = Join-Path $app 'mods\herdr-md'
 
-New-Item -ItemType Directory -Force $dest, $mod | Out-Null
-Copy-Item "$here\scripts\sync.py", "$here\scripts\log.py" $dest -Force
+# A real Python 3 (Windows ships a python3 stub that only opens the Store). The check code is
+# never empty: PowerShell 5.1 drops empty arguments.
+$check = 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)'
+$py = $null
+foreach ($c in @(@('python3'), @('python'), @('py', '-3'))) {
+    try {
+        $rest = @($c | Select-Object -Skip 1)
+        & $c[0] @rest -c $check 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { $py = $c; break }
+    } catch { }
+}
+if (-not $py) { Write-Error 'herdr.md needs Python 3.8+ (python3, python or py -3).' }
+
+New-Item -ItemType Directory -Force $dest, $mod, (Join-Path $app 'data') | Out-Null
+foreach ($f in 'common.py', 'sync.py', 'store.py', 'log.py') { Copy-Item "$here\scripts\$f" $dest -Force }
 foreach ($f in 'herdr.md', 'config.json') {
     if (-not (Test-Path (Join-Path $dest $f))) { Copy-Item "$here\scripts\$f" $dest }
 }
@@ -16,7 +29,8 @@ foreach ($f in 'herdr.md', 'config.json') {
 Copy-Item "$here\mods\herdr-md\mod.json" $mod -Force
 Copy-Item "$here\mods\herdr-md\doc.svg", "$here\mods\herdr-md\main.js" $mod -Force
 
-$py = 'python3'
-try { & python3 -c '' 2>$null; if ($LASTEXITCODE -ne 0) { $py = 'python' } } catch { $py = 'python' }  # Windows ships a non-working python3 stub
-& $py (Join-Path $dest 'sync.py')
-Write-Host "herdr.md installed. Edit $dest\herdr.md, then open it in Herdr: Ctrl+Shift+P -> `"herdr.md`"."
+$rest = @($py | Select-Object -Skip 1)
+& $py[0] @rest (Join-Path $dest 'sync.py')
+if ($LASTEXITCODE -ne 0) { Write-Error 'herdr.md installed, but the first sync reported errors (see above).' }
+Write-Host "herdr.md installed: scripts in $dest, mod in $mod (Python: $($py -join ' '))."
+Write-Host "Edit $dest\herdr.md, then open it in Herdr from the command palette: `"herdr.md`"."

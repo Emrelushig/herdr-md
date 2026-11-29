@@ -9,27 +9,28 @@
 When you run several coding agents side by side, each one starts blind: different instruction files, no idea what the others are doing, the same mistakes repeated. `herdr.md` gives them one source of truth:
 
 - **One file, every agent.** `sync.py` copies `herdr.md` into each tool's global instruction file (`~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.grok/AGENTS.md`) as a marked block, leaving the rest of those files alone. Claude Code gets a live `@import` line in `~/.claude/CLAUDE.md` instead of a copy.
-- **A shared log.** Agents run `log.py start / note / done`, which writes to the *Active work* and *Shared log* sections, so they can see who is working on which files. Writes are locked, so two agents writing at once don't overwrite each other.
+- **A shared log.** Agents run `log.py start / note / done`, which writes to the *Active work* and *Shared log* sections, so they can see who is working on which files.
+- **Safe writes.** The panel, `log.py` and `sync.py` share one OS-level lock and replace files atomically. The panel refuses to save over a file that changed since you opened it. `sync.py` only touches its own marked block, keeps your BOM and line endings, and skips a target whose markers look damaged instead of guessing.
 - **Inside Herdr.** The `herdr-md` mod shows the file in an editor panel: **Save** (Ctrl+S) writes it and syncs every agent, **Sync** pushes the current file again, **Reload** picks up outside changes. The panel also reloads by itself when an agent writes to the log.
 
 ## Install
 
-Needs Python 3 and [Herdr](https://herdr.dev).
+Needs Python 3.8+ (`python3`, `python` or `py -3`) and [Herdr](https://herdr.dev).
 
 ```sh
 git clone https://github.com/Emrelushig/herdr-md
 cd herdr-md
-./install.sh            # macOS / Linux / Git Bash
+sh install.sh           # macOS / Linux / Git Bash
 # or: powershell -File install.ps1   (Windows)
 ```
 
 The installer:
 
-- puts `sync.py`, `log.py`, `herdr.md` and `config.json` in `~/.herdr-md/` (an existing `herdr.md` or `config.json` is kept),
-- copies the mod to `~/.config/herdr-app/mods/herdr-md`,
+- puts the scripts, `herdr.md` and `config.json` in `~/.herdr-md/` (an existing `herdr.md` or `config.json` is kept),
+- copies the mod to `~/.config/herdr-app/mods/herdr-md` (or `$HERDR_APP_HOME/mods/herdr-md`),
 - runs a first sync.
 
-Then open the panel in Herdr: **Ctrl+Shift+P → "herdr.md"**.
+Then open the panel from Herdr's command palette (**Ctrl+Shift+P**, **Cmd+Shift+P** on macOS) → **"herdr.md"**.
 
 ### As a side panel (optional)
 
@@ -41,13 +42,15 @@ To dock it next to your terminals, add a block to your layout (`~/.config/herdr-
   "background": "chrome", "border": { "width": 1, "color": "border" } }
 ```
 
+If you give the block another id, pass it to the mod so its × button can hide it: `"content": { "mod": "herdr-md", "props": { "block": "my-id" } }`.
+
 Toggle it with `layout.toggle {"id": "herdr-md"}`, from a key in `keys.json`, for example:
 
 ```json
 "global": { "ctrl-shift-m": { "command": "layout.toggle", "args": { "id": "herdr-md" } } }
 ```
 
-Ctrl+S inside the panel:
+To save with Ctrl+S inside the panel, bind it in `keys.json` (there is no default binding):
 
 ```json
 "mod:herdr-md": { "ctrl-s": "herdr-md.save" }
@@ -64,9 +67,9 @@ python ~/.herdr-md/log.py note "API base URL moved to .env"
 python ~/.herdr-md/log.py done "merged, see PR #12"
 ```
 
-The agent's name comes from `HERDR_AGENT` (set it in your launcher), or `--agent <name>`.
+Use `python3` instead of `python` where that is your Python. Writing needs an agent name: `HERDR_AGENT` (set it in your launcher) or `--agent <name>`.
 
-Run `python ~/.herdr-md/sync.py` from your agent launchers so each agent starts with the latest copy. `sync.py --list` shows which targets were found.
+Run `python ~/.herdr-md/sync.py` from your agent launchers so each agent starts with the latest copy. It exits with code 1 if any target failed. `sync.py --list` shows which targets were found.
 
 ### Configure targets
 
@@ -81,16 +84,19 @@ Run `python ~/.herdr-md/sync.py` from your agent launchers so each agent starts 
 }
 ```
 
-- Targets accept globs, e.g. `~/agents/codex-*/AGENTS.md` for several `CODEX_HOME`s.
+- Targets accept globs in the folder part, e.g. `~/agents/codex-*/AGENTS.md` for several `CODEX_HOME`s (the file is created if the folder exists).
 - A target is only written when its folder exists, so tools you don't use are skipped.
 - `log_keep` trims the log in the copies; the source keeps every entry.
+- `source` moves herdr.md; the panel, `log.py` and `sync.py` all follow it.
 
 ## Files
 
 ```
 mods/herdr-md/     the Herdr panel (main.js, mod.json, doc.svg)
 scripts/sync.py    copies herdr.md into every agent's instruction file
-scripts/log.py     Active work / Shared log writer (file-locked)
+scripts/log.py     Active work / Shared log writer
+scripts/store.py   read/save for the panel (refuses stale saves)
+scripts/common.py  config, OS lock, atomic format-preserving writes
 scripts/herdr.md   template
 scripts/config.json
 install.sh, install.ps1
