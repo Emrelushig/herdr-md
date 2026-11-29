@@ -13,18 +13,25 @@ const dirOf = (p) => (p ? p.replace(/\\/g, "/").replace(/\/[^/]*$/, "") : null);
 // python3 on macOS/Linux; on Windows python3 is often a store stub, so also try python and py -3.
 const PYTHONS = [["python3"], ["python"], ["py", "-3"]];
 const PY_CHECK = ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)"];
-// sync.py prints one "[herdr.md] <path>: <error>" line per failed target. Name EVERY failed target
-// (folder/file, never cut), then the first reason; the full text is in the panel footer.
+// sync.py prints one "[herdr.md] <path>: <error>" line per failed target. Name EVERY failed target,
+// never cut: each as the shortest path tail (folder/file, then more folders) that no other failed
+// target shares, up to the full path. Then the count and the first reason.
 const errorLines = (text) => {
   const lines = String(text || "").trim().split("\n").map(l => l.replace(/^\[herdr\.md\]\s*/, "").trim()).filter(Boolean);
   const failed = [], other = [];
   for (const l of lines) {
     const i = l.indexOf(": ");
     const path = i > 0 ? l.slice(0, i).replace(/\\/g, "/") : "";
-    if (/\.md$/i.test(path)) failed.push({ name: path.split("/").slice(-2).join("/"), why: l.slice(i + 2) });
+    if (/\.md$/i.test(path)) failed.push({ parts: path.split("/"), why: l.slice(i + 2) });
     else other.push(l);
   }
   if (!failed.length) return lines.join("\n");
+  const tail = (f, n) => f.parts.slice(-n).join("/");
+  for (const f of failed) {
+    let n = Math.min(2, f.parts.length);
+    while (n < f.parts.length && failed.some(g => g !== f && tail(g, n).toLowerCase() === tail(f, n).toLowerCase())) n++;
+    f.name = tail(f, n);
+  }
   return `Not updated (${failed.length}): ${failed.map(f => f.name).join(", ")}\nFirst reason: ${failed[0].why}` +
     (other.length ? "\n" + other.join("\n") : "");
 };

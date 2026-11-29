@@ -18,5 +18,18 @@ console.log(out);
 check("all 8 failed targets are named", [1, 2, 3, 4, 5, 6, 7].every(i => out.includes(`codex-${i}/AGENTS.md`)) && out.includes(".gemini/GEMINI.md"), out);
 check("count is shown", out.includes("Not updated (8)"), out);
 check("first reason is shown", out.includes("First reason: [WinError 5] Access is denied"), out);
+const dup = errorLines([
+  "[herdr.md] /work/team-east/codex/AGENTS.md: denied",
+  "[herdr.md] /work/team-west/codex/AGENTS.md: denied",
+  "[herdr.md] C:\\a\\x\\codex\\AGENTS.md: denied",
+  "[herdr.md] C:\\b\\x\\codex\\AGENTS.md: denied",
+  "[herdr.md] /home/me/.gemini/GEMINI.md: denied",
+].join("\n"));
+console.log(dup);
+check("same folder/file under different parents are told apart",
+  dup.includes("team-east/codex/AGENTS.md") && dup.includes("team-west/codex/AGENTS.md")
+  && dup.includes("a/x/codex/AGENTS.md") && dup.includes("b/x/codex/AGENTS.md") && dup.includes(", .gemini/GEMINI.md"), dup);
+const names = dup.split("\n")[0].replace(/^Not updated \(\d+\): /, "").split(", ");
+check("every shown name is unique", new Set(names.map(n => n.toLowerCase())).size === names.length, names.join(" | "));
 check("plain text without targets passes through", errorLines("[herdr.md] sync failed: config.json is not valid JSON") === "sync failed: config.json is not valid JSON");
 process.exit(fail ? 1 : 0);
