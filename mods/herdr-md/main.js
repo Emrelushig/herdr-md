@@ -13,12 +13,20 @@ const dirOf = (p) => (p ? p.replace(/\\/g, "/").replace(/\/[^/]*$/, "") : null);
 // python3 on macOS/Linux; on Windows python3 is often a store stub, so also try python and py -3.
 const PYTHONS = [["python3"], ["python"], ["py", "-3"]];
 const PY_CHECK = ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)"];
-// sync.py prints one "[herdr.md] <path>: <error>" line per failed target: keep every name visible
-// (first lines, each shortened) instead of cutting the text from one end.
+// sync.py prints one "[herdr.md] <path>: <error>" line per failed target. Name EVERY failed target
+// (folder/file, never cut), then the first reason; the full text is in the panel footer.
 const errorLines = (text) => {
   const lines = String(text || "").trim().split("\n").map(l => l.replace(/^\[herdr\.md\]\s*/, "").trim()).filter(Boolean);
-  const shown = lines.slice(0, 6).map(l => (l.length > 110 ? l.slice(0, 107) + "…" : l));
-  return shown.join("\n") + (lines.length > 6 ? `\n… and ${lines.length - 6} more` : "");
+  const failed = [], other = [];
+  for (const l of lines) {
+    const i = l.indexOf(": ");
+    const path = i > 0 ? l.slice(0, i).replace(/\\/g, "/") : "";
+    if (/\.md$/i.test(path)) failed.push({ name: path.split("/").slice(-2).join("/"), why: l.slice(i + 2) });
+    else other.push(l);
+  }
+  if (!failed.length) return lines.join("\n");
+  return `Not updated (${failed.length}): ${failed.map(f => f.name).join(", ")}\nFirst reason: ${failed[0].why}` +
+    (other.length ? "\n" + other.join("\n") : "");
 };
 
 export default class HerdrMd extends View {

@@ -120,7 +120,7 @@ install.sh, install.ps1
 tests/             regression suite and subprocess test drivers
 ```
 
-Run the regression suite from the repository with `python -I tests/test_herdrmd.py`.
+Run the regression suite from the repository with `python -I tests/test_herdrmd.py`; the panel's sync-warning summary has `node tests/test_panel_errors.js`.
 
 ## License
 
