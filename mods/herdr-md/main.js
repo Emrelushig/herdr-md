@@ -22,7 +22,7 @@ const errorLines = (text) => {
   for (const l of lines) {
     const i = l.indexOf(": ");
     const path = i > 0 ? l.slice(0, i).replace(/\\/g, "/") : "";
-    if (/\.md$/i.test(path)) failed.push({ parts: path.split("/"), why: l.slice(i + 2) });
+    if (/\.md$/i.test(path)) failed.push({ raw: l.slice(0, i), parts: path.split("/"), why: l.slice(i + 2) });
     else other.push(l);
   }
   if (!failed.length) return lines.join("\n");
@@ -31,6 +31,11 @@ const errorLines = (text) => {
     let n = Math.min(2, f.parts.length);
     while (n < f.parts.length && failed.some(g => g !== f && tail(g, n).toLowerCase() === tail(f, n).toLowerCase())) n++;
     f.name = tail(f, n);
+  }
+  // Still equal (e.g. a "\" inside a Linux folder name): show those exactly as sync.py printed them.
+  // sync.py writes each real file once, so two failed targets never share the raw path.
+  for (const f of failed) {
+    if (failed.some(g => g !== f && g.name.toLowerCase() === f.name.toLowerCase())) f.name = f.raw;
   }
   return `Not updated (${failed.length}): ${failed.map(f => f.name).join(", ")}\nFirst reason: ${failed[0].why}` +
     (other.length ? "\n" + other.join("\n") : "");

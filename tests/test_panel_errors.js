@@ -31,5 +31,13 @@ check("same folder/file under different parents are told apart",
   && dup.includes("a/x/codex/AGENTS.md") && dup.includes("b/x/codex/AGENTS.md") && dup.includes(", .gemini/GEMINI.md"), dup);
 const names = dup.split("\n")[0].replace(/^Not updated \(\d+\): /, "").split(", ");
 check("every shown name is unique", new Set(names.map(n => n.toLowerCase())).size === names.length, names.join(" | "));
+const bs = errorLines([
+  "[herdr.md] /work/team\\east/codex/AGENTS.md: denied",
+  "[herdr.md] /work/team/east/codex/AGENTS.md: denied",
+].join("\n"));
+console.log(bs);
+const bsNames = bs.split("\n")[0].replace(/^Not updated \(\d+\): /, "").split(", ");
+check("a backslash inside a Linux folder name doesn't merge two targets",
+  bsNames.length === 2 && bsNames[0] !== bsNames[1] && bs.includes("/work/team\\east/codex/AGENTS.md"), bs);
 check("plain text without targets passes through", errorLines("[herdr.md] sync failed: config.json is not valid JSON") === "sync failed: config.json is not valid JSON");
 process.exit(fail ? 1 : 0);
