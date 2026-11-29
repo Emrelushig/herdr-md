@@ -1,0 +1,10 @@
+{
+  "source": "herdr.md",
+  "log_keep": 15,
+  "targets": [
+    "~/.codex/AGENTS.md",
+    "~/.gemini/GEMINI.md",
+    "~/.grok/AGENTS.md"
+  ],
+  "claude_import": "~/.claude/CLAUDE.md"
+}

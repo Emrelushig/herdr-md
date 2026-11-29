@@ -1,0 +1,9 @@
+{
+  "place": "none",
+  "title": "herdr.md",
+  "focusable": true,
+  "overlay": { "width": 560, "height": 720 },
+  "palette": [
+    { "title": "herdr.md: open shared agent context", "command": "mod.open", "args": { "name": "herdr-md" }, "words": "agents context codex claude gemini grok" }
+  ]
+}

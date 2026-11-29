@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.lock
+.DS_Store
+mods/*/gpui-kit.d.ts
+mods/*/jsconfig.json
