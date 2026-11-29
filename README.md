@@ -67,7 +67,7 @@ python ~/.herdr-md/log.py note "API base URL moved to .env"
 python ~/.herdr-md/log.py done "merged, see PR #12"
 ```
 
-Use `python3` instead of `python` where that is your Python. Writing needs an agent name: `HERDR_AGENT` (set it in your launcher) or `--agent <name>`.
+Use `python3` instead of `python` where that is your Python; on Windows with only the launcher, use `py -3 ~/.herdr-md/log.py …` (same for `sync.py`). Writing needs an agent name: `HERDR_AGENT` (set it in your launcher) or `--agent <name>`.
 
 Run `python ~/.herdr-md/sync.py` from your agent launchers so each agent starts with the latest copy. It exits with code 1 if any target failed. `sync.py --list` shows which targets were found.
 
@@ -87,7 +87,17 @@ Run `python ~/.herdr-md/sync.py` from your agent launchers so each agent starts 
 - Targets accept globs in the folder part, e.g. `~/agents/codex-*/AGENTS.md` for several `CODEX_HOME`s (the file is created if the folder exists).
 - A target is only written when its folder exists, so tools you don't use are skipped.
 - `log_keep` trims the log in the copies; the source keeps every entry.
-- `source` moves herdr.md; the panel, `log.py` and `sync.py` all follow it.
+- `source` moves herdr.md; the panel (which then watches that folder), `log.py` and `sync.py` all follow it. If the source is missing, `sync.py` and the panel fail with an error and touch nothing (they never treat it as empty). Sources over 4 MiB are refused.
+- A broken config (`log_keep` not an integer >= 0, `targets` not a list of strings, ...) is rejected before anything is written. `log_keep: 0` keeps no log entries in the copies.
+
+### How targets are updated
+
+- Only the block between the exact `HERDR-CONTEXT:BEGIN` / `END` lines is replaced. Marker lines inside fenced code blocks (``` or ~~~) are ignored. A target with a damaged or doubled marker, or `herdr.md` itself containing a marker line or ending inside an unclosed code fence, is skipped/refused with an error and not written.
+- The first time, the block goes at the top and your text stays below it, separated by one blank line. CRLF is kept only when the file is mostly CRLF.
+- Symlinked targets are followed: the real file is replaced and the link stays.
+- An older unmanaged Claude import (the line `# Herdr shared context (shared with every agent)` directly followed by an `@…herdr.md` line) is removed from `CLAUDE.md`; nothing else is.
+- Just before replacing a target, `sync.py` checks that it did not change since it was read and merges again once if it did. This narrows the window; an editor that doesn't use our lock can still race in the last milliseconds. On Windows a replace blocked by another program is retried for a moment, then reported.
+- If the panel saves `herdr.md` but syncing some agents fails, the save still counts (the panel shows "N failed"); fix the cause and press Sync.
 
 ## Files
 

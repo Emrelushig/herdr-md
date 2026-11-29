@@ -4,35 +4,43 @@
 // Shows as a side block (layout node id "herdr-md", or props.block) or as a window (palette).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, EditorState, Editor } from "gpui-base";
-import { exec, home, appHome, notify, readTextFile, writeTextFile, watchFolder, nextCommand, run, theme, settings, checking, props, closeOverlay } from "herdr";
+import { exec, home, appHome, notify, writeTextFile, watchFolder, nextCommand, run, theme, settings, checking, props, closeOverlay } from "herdr";
 
 const SCRIPTS = () => home().replace(/\\/g, "/") + "/.herdr-md";
-const DRAFT = () => appHome().replace(/\\/g, "/") + "/data/herdr-md-draft.md";
+// A new draft file per save: two panels (or two saves) never share one. store.py deletes it.
+const DRAFT = () => appHome().replace(/\\/g, "/") + "/data/herdr-md-draft-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + ".md";
+const dirOf = (p) => (p ? p.replace(/\\/g, "/").replace(/\/[^/]*$/, "") : null);
 // python3 on macOS/Linux; on Windows python3 is often a store stub, so also try python and py -3.
 const PYTHONS = [["python3"], ["python"], ["py", "-3"]];
 const PY_CHECK = ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)"];
 
 export default class HerdrMd extends View {
   init(_props, cx) {
-    this.base = null;      // { text, sha } the editor's draft is based on
-    this.path = null;      // the source file, as store.py resolved it
+    this.base = null;      // { text, sha, path } the editor's draft is based on
+    this.path = null;      // the source file as store.py last resolved it (real path)
     this.ed = null;
     this.dirty = false;
     this.outside = false;  // the file changed on disk while there were unsaved edits
     this.status = "";
-    this.busy = false;
+    this.busy = false;     // an operation (Save/Sync/Reload) is running
+    this.reading = false;  // a background read is running
+    this.pending = false;  // something wanted a read while busy: do one afterwards
+    this.gen = 0;          // bumped when an operation starts and ends; a read that started earlier is stale
     this.polling = false;
     this.python = null;
+    this.watchDir = null;
     if (checking()) return;
-    cx.spawn(async (cx) => { await this.op(cx, () => this.load(cx)); this.watch(cx); });
-    // Fallback when folder watching is unavailable: re-read every 10 s (cheap: sha compare).
-    cx.timer.every(10000, (cx) => { if (this.polling && !this.busy) cx.spawn(async (cx) => this.load(cx)); });
+    cx.spawn(async (cx) => { await this.op(cx, () => this.read(cx, { own: true })); });
+    cx.spawn(async (cx) => this.watch(cx));
+    // Catch-up for missed watch events: a cheap sha compare every 30 s (every 10 s when watching failed).
+    let tick = 0;
+    cx.timer.every(10000, (cx) => { if (this.polling || ++tick % 3 === 0) cx.spawn(async (cx) => this.bg(cx)); });
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         if (c === "save") await this.op(cx, () => this.save(cx));
         else if (c === "sync") await this.op(cx, () => this.sync(cx));
-        else if (c === "reload") await this.op(cx, () => this.load(cx, true));
+        else if (c === "reload") await this.op(cx, () => this.read(cx, { force: true, own: true }));
         else if (c === "focus") this.ed?.focus();
         cx.notify();
       }
@@ -41,11 +49,24 @@ export default class HerdrMd extends View {
 
   async close() { this.closed = true; this.watcher?.cancel(); this.ed?.release(); }
 
-  // One operation at a time, for buttons and keys alike.
+  // One operation at a time, for buttons and keys alike. Reads that were in flight are made stale.
   async op(cx, fn) {
     if (this.busy) return;
-    this.busy = true; cx.notify();
-    try { await fn(); } finally { this.busy = false; cx.notify(); }
+    this.busy = true; this.gen++; cx.notify();
+    try { await fn(); } finally {
+      this.busy = false; this.gen++; cx.notify();
+      if (this.pending) cx.spawn(async (cx) => this.bg(cx));
+    }
+  }
+
+  // Background read (watcher, timers): never runs while an operation is busy, it just asks for one later.
+  async bg(cx) {
+    if (this.closed) return;
+    if (this.busy || this.reading) { this.pending = true; return; }
+    this.reading = true;
+    try {
+      do { this.pending = false; await this.read(cx); } while (this.pending && !this.busy && !this.closed);
+    } finally { this.reading = false; }
   }
 
   async py(args) {
@@ -69,33 +90,48 @@ export default class HerdrMd extends View {
     return data;
   }
 
+  // Watches the folder of the source file (it can be moved with config.json); restarts if that folder changes.
   async watch(cx) {
-    for (;;) {
+    while (!this.closed) {
+      const dir = dirOf(this.path);
+      if (!dir) { await new Promise((resolve) => { this.pathKnown = resolve; }); continue; }
+      this.watchDir = dir;
       try {
-        this.watcher = watchFolder(SCRIPTS());
+        this.watcher = watchFolder(dir);
         const paths = await this.watcher;
         if (this.closed) return;
-        const name = (this.path || "herdr.md").replace(/\\/g, "/").split("/").pop().toLowerCase();
-        const root = SCRIPTS().toLowerCase().replace(/\/$/, "");
+        if (this.watchDir !== dirOf(this.path)) continue;  // cancelled because the folder moved
+        const name = this.path.replace(/\\/g, "/").split("/").pop().toLowerCase();
+        const root = dir.toLowerCase().replace(/\/$/, "");
         if (paths.some(p => { const q = p.replace(/\\/g, "/").toLowerCase().replace(/\/$/, ""); return q.endsWith("/" + name) || q === root; })) {
-          if (!this.busy) await this.load(cx);
+          await this.bg(cx);
         }
       } catch (e) {
         if (this.closed) return;
-        this.polling = true;  // e.g. Herdr's watch limit reached: fall back to the timer
-        this.status = "Watching unavailable · checking every 10 s";
+        if (this.watchDir !== dirOf(this.path)) continue;
+        this.polling = true;  // e.g. Herdr's watch limit reached or no such folder: fall back to the timer
+        this.status = this.ed ? this.status : "Watching unavailable · checking every 10 s";
         cx.notify();
         return;
       }
     }
   }
 
-  async load(cx, force = false) {
-    let d;
-    try { d = await this.store(["read"]); }
-    catch (e) { this.status = "Can't read herdr.md: " + e.message; cx.notify(); return; }
-    if (d.error) { this.status = d.error; cx.notify(); return; }
+  // The only place that reads the file. A result is dropped when an operation started or ended
+  // meanwhile (gen changed) or, for background reads, while one is running; then a later read follows.
+  async read(cx, { force = false, own = false } = {}) {
+    const g = this.gen;
+    let d = null, err = null;
+    try { d = await this.store(["read"]); if (d.error) err = d.error; } catch (e) { err = e.message; }
+    if (this.closed) return;
+    if (g !== this.gen || (this.busy && !own)) { this.pending = true; return; }
+    if (err) {
+      if (!this.ed || force) { this.status = "Can't read herdr.md: " + err; cx.notify(); }
+      return;
+    }
     this.path = d.path;
+    if (this.watchDir && this.watchDir !== dirOf(d.path)) this.watcher?.cancel();
+    this.pathKnown?.();
     if (!this.ed) {
       const t = theme();
       this.ed = EditorState.new({
@@ -107,15 +143,15 @@ export default class HerdrMd extends View {
         const dirty = this.ed.value() !== this.base?.text;
         if (dirty !== this.dirty) { this.dirty = dirty; cx.notify(); }
       });
-      this.base = { text: d.text, sha: d.sha };
-    } else if (force || d.sha !== this.base.sha) {
+      this.base = { text: d.text, sha: d.sha, path: d.path };
+    } else if (force || d.sha !== this.base.sha || d.path !== this.base.path) {
       if (this.dirty && !force) {
         // Keep the draft and the version it is based on; Save will refuse and say so.
         this.outside = true;
         this.status = "herdr.md changed outside · Reload to get it (discards your edits)";
       } else {
         this.ed.set_value(d.text);
-        this.base = { text: d.text, sha: d.sha };
+        this.base = { text: d.text, sha: d.sha, path: d.path };
         this.dirty = false; this.outside = false;
         this.status = force ? "Reloaded" : "Updated from disk";
       }
@@ -129,14 +165,15 @@ export default class HerdrMd extends View {
     if (text === this.base.text) return this.sync(cx);
     try {
       const draft = DRAFT();
-      await writeTextFile(draft, text, await readTextFile(draft));
-      const r = await this.store(["save", draft, this.base.sha]);
+      await writeTextFile(draft, text, null);  // new file: nothing to read first, no size limit on an old draft
+      const r = await this.store(["save", draft, this.base.path, this.base.sha]);
       if (r.conflict) {
         this.outside = true;
-        this.status = "Not saved: herdr.md changed since you opened it";
-        notify({ title: "herdr.md not saved", body: "Another agent changed the file while you were editing. Copy your edit, press Reload, then apply it again.", level: "warning" });
+        this.status = r.reason ? "Not saved: " + r.reason : "Not saved: herdr.md changed since you opened it";
+        notify({ title: "herdr.md not saved", body: "The file changed while you were editing (or the source moved). Copy your edit, press Reload, then apply it again.", level: "warning" });
       } else if (r.saved) {
-        this.base = { text, sha: r.sha };
+        // Saved even if some agent copies failed: the source is written, so the editor is based on it now.
+        this.base = { text, sha: r.sha, path: this.base.path };
         this.dirty = this.ed.value() !== text;  // typing during the save stays unsaved
         this.outside = false;
         this.status = `Saved · ${r.checked} agent files checked, ${r.changed} updated` + (r.errors?.length ? `, ${r.errors.length} failed` : "");
@@ -145,7 +182,7 @@ export default class HerdrMd extends View {
         throw new Error(r.error || "unknown error");
       }
     } catch (e) {
-      this.status = "Save failed";
+      this.status = "Save failed: " + String(e.message || e).slice(0, 120);
       notify({ title: "herdr.md save failed", body: String(e.message || e), level: "error" });
     }
     cx.notify();
@@ -178,7 +215,7 @@ export default class HerdrMd extends View {
       .child(div().text_size(13).font_semibold().text_color(t.foreground).child("herdr.md"))
       .child(div().text_size(11).text_color(this.outside ? t.blocked : t.working).child(flag))
       .child(div().flex_1())
-      .child(button("hm-reload", "Reload", action((cx) => this.load(cx, true))))
+      .child(button("hm-reload", "Reload", action((cx) => this.read(cx, { force: true, own: true }))))
       .child(button("hm-sync", this.busy ? "…" : "Sync", action((cx) => this.sync(cx))))
       .child(button("hm-save", "Save", action((cx) => this.save(cx)), this.dirty))
       .child(div().id("hm-close").size(24).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)

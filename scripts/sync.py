@@ -10,9 +10,10 @@ a managed block holding a live @import line instead of a copy.
 """
 import glob
 import os
+import re
 import sys
 
-from common import config, expand, locked, read_doc, source_path, stdout_utf8, write_doc
+from common import ChangedError, config, expand, locked, read_doc, read_source, source_path, stdout_utf8, write_doc
 
 BEGIN = "<!-- HERDR-CONTEXT:BEGIN (generated; edit herdr.md instead) -->"
 END = "<!-- HERDR-CONTEXT:END -->"
@@ -57,34 +58,111 @@ def trim_log(text, keep):
     return "\n".join(lines[:i + 1] + kept + lines[j:])
 
 
-def is_begin(line):
-    s = line.strip()
-    return s.startswith("<!-- HERDR-CONTEXT:BEGIN") and s.endswith("-->")
+BEGIN_RE = re.compile(r"^<!-- HERDR-CONTEXT:BEGIN(?: \(.*\))? -->$")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+LEGACY_HEAD = "# Herdr shared context (shared with every agent)"
+LEGACY_IMPORT = re.compile(r"^@\S.*herdr\.md\s*$")
+
+
+def fenced_lines(lines):
+    """(set of line numbers that are fence lines or inside a fenced code block, fence still open?)."""
+    fenced, fence = set(), None  # fence = (char, length) while inside one
+    for n, line in enumerate(lines):
+        m = FENCE_RE.match(line)
+        if fence:
+            fenced.add(n)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1] and not m.group(2).strip():
+                fence = None
+        elif m:
+            fenced.add(n)
+            fence = (m.group(1)[0], len(m.group(1)))
+    return fenced, fence is not None
+
+
+def scan(lines):
+    """([(line number, kind)], fence open at the end?). Kind is 'begin', 'end' or 'bad' (a line that
+    starts like a marker but is not exact). Lines inside fenced code blocks are never markers."""
+    fenced, open_fence = fenced_lines(lines)
+    marks = []
+    for n, line in enumerate(lines):
+        s = line.strip()
+        if n in fenced:
+            continue
+        if s == END:
+            marks.append((n, "end"))
+        elif BEGIN_RE.match(s):
+            marks.append((n, "begin"))
+        elif s.startswith("<!-- HERDR-CONTEXT:"):
+            marks.append((n, "bad"))
+    return marks, open_fence
+
+
+def check_body(body):
+    """The text we are about to wrap must not contain markers or leave a code fence open,
+    otherwise the target could not be parsed back (or would hide our END marker)."""
+    marks, open_fence = scan(body.split("\n"))
+    if marks:
+        raise MarkerError(f"herdr.md contains a HERDR-CONTEXT marker line (line {marks[0][0] + 1}); "
+                          "remove it or put it inside a code block. Nothing was written")
+    if open_fence:
+        raise MarkerError("herdr.md ends inside an unclosed code fence; close it. Nothing was written")
+
+
+def drop_legacy(lines):
+    """Remove the old unmanaged Claude import pair (heading line directly followed by an @...herdr.md
+    line) outside the managed block and outside code fences, plus one blank line after it."""
+    marks, _ = scan(lines)
+    begin = next((n for n, k in marks if k == "begin"), None)
+    end = next((n for n, k in marks if k == "end"), None)
+    skip, _ = fenced_lines(lines)
+    if begin is not None and end is not None:
+        skip |= set(range(begin, end + 1))
+    out, n = [], 0
+    while n < len(lines):
+        if (n + 1 < len(lines) and lines[n].rstrip() == LEGACY_HEAD and LEGACY_IMPORT.match(lines[n + 1])
+                and n not in skip and n + 1 not in skip):
+            n += 2
+            if n < len(lines) and lines[n].strip() == "":
+                n += 1
+            continue
+        out.append(lines[n])
+        n += 1
+    return out
 
 
 def splice(old, body):
     """Put `body` between the markers in `old`. Only one ordered pair of markers, each on its own
-    line, is accepted; anything else is refused instead of guessing what to delete."""
-    lines = old.split("\n")
-    begins = [n for n, x in enumerate(lines) if is_begin(x)]
-    ends = [n for n, x in enumerate(lines) if x.strip() == END]
+    line and outside code fences, is accepted; anything else is refused instead of guessing."""
+    lines = drop_legacy(old.split("\n"))
+    marks, _ = scan(lines)
+    begins = [n for n, k in marks if k == "begin"]
+    ends = [n for n, k in marks if k == "end"]
+    bad = [n for n, k in marks if k == "bad"]
     block = [BEGIN] + body.split("\n") + [END]
-    if not begins and not ends:
-        rest = old.strip("\n")
-        return "\n".join(block) + ("\n\n" + rest + "\n" if rest else "\n")
-    if len(begins) != 1 or len(ends) != 1 or begins[0] > ends[0]:
-        raise MarkerError(f"found {len(begins)} BEGIN and {len(ends)} END markers (expected one ordered pair); "
-                          "fix the file by hand, nothing was written")
+    if not marks:
+        rest = "\n".join(lines).lstrip("\n")  # the user's text stays as it was, one blank line apart
+        return "\n".join(block) + ("\n\n" + rest if rest.strip() else "\n")
+    if bad or len(begins) != 1 or len(ends) != 1 or begins[0] > ends[0]:
+        raise MarkerError(f"found {len(begins)} BEGIN and {len(ends)} END markers"
+                          + (f" and {len(bad)} malformed HERDR-CONTEXT line(s)" if bad else "")
+                          + " (expected one ordered pair); fix the file by hand, nothing was written")
     return "\n".join(lines[:begins[0]] + block + lines[ends[0] + 1:])
 
 
 def write_target(path, body):
-    doc = read_doc(path)
-    new = splice(doc.text, body)
-    if new == doc.text:
-        return False
-    write_doc(path, new, like=doc)
-    return True
+    """Update one target. If it changes between our read and the replace (an editor saved it),
+    merge again from the fresh text once; if that also races, skip it with an error."""
+    for attempt in (1, 2):
+        doc = read_doc(path)
+        new = splice(doc.text, body)
+        if new == doc.text:
+            return False
+        try:
+            write_doc(path, new, like=doc, check=True)
+            return True
+        except ChangedError:
+            if attempt == 2:
+                raise OSError(f"{path} was changed by another program while syncing; skipped, run sync again") from None
 
 
 def claude_line(source):
@@ -99,13 +177,21 @@ def run(cfg=None):
     """Sync once. Caller holds the lock. Returns (checked, changed, errors)."""
     cfg = cfg or config()
     source = source_path(cfg)
-    text = read_doc(source).text.rstrip("\n")
-    body = trim_log(text, int(cfg.get("log_keep", 15)))
+    text = read_source(cfg).text.rstrip("\n")  # a missing/oversized source raises before any target is touched
+    body = trim_log(text, cfg["log_keep"])
+    check_body(body)
     jobs = [(p, body) for p in targets(cfg)]
     if cfg.get("claude_import"):
         claude = expand(cfg["claude_import"])
         if os.path.isdir(os.path.dirname(claude)):
             jobs.append((claude, "# Herdr shared context (live import, shared with every agent)\n" + claude_line(source)))
+    seen, unique = set(), []
+    for path, b in jobs:  # two names for one file (symlinks, same path twice) are written once
+        key = os.path.normcase(os.path.realpath(path))
+        if key not in seen:
+            seen.add(key)
+            unique.append((path, b))
+    jobs = unique
     changed, errors = 0, []
     for path, b in jobs:
         try:
