@@ -24,6 +24,8 @@ sh install.sh           # macOS / Linux / Git Bash
 # or: powershell -File install.ps1   (Windows)
 ```
 
+You can also download the install ZIP from [GitHub Releases](https://github.com/Emrelushig/herdr-md/releases/latest). Extract it and run `sh install.sh` on macOS/Linux or `powershell -File install.ps1` on Windows from the extracted folder.
+
 The installer:
 
 - puts the scripts, `herdr.md` and `config.json` in `~/.herdr-md/` (an existing `herdr.md` or `config.json` is kept),
