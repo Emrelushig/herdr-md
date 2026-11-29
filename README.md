@@ -87,17 +87,23 @@ Run `python ~/.herdr-md/sync.py` from your agent launchers so each agent starts 
 - Targets accept globs in the folder part, e.g. `~/agents/codex-*/AGENTS.md` for several `CODEX_HOME`s (the file is created if the folder exists).
 - A target is only written when its folder exists, so tools you don't use are skipped.
 - `log_keep` trims the log in the copies; the source keeps every entry.
-- `source` moves herdr.md; the panel (which then watches that folder), `log.py` and `sync.py` all follow it. If the source is missing, `sync.py` and the panel fail with an error and touch nothing (they never treat it as empty). Sources over 4 MiB are refused.
+- `source` moves herdr.md; the panel (which then watches that folder), `log.py` and `sync.py` all follow it. If the source is missing, `sync.py` and the panel fail with an error and touch nothing (they never treat it as empty). Sources over 2 MiB are refused, as is a save whose result (after BOM/CRLF) would be over 2 MiB. A target that resolves to the source file itself is a config error and nothing is written.
 - A broken config (`log_keep` not an integer >= 0, `targets` not a list of strings, ...) is rejected before anything is written. `log_keep: 0` keeps no log entries in the copies.
 
 ### How targets are updated
 
-- Only the block between the exact `HERDR-CONTEXT:BEGIN` / `END` lines is replaced. Marker lines inside fenced code blocks (``` or ~~~) are ignored. A target with a damaged or doubled marker, or `herdr.md` itself containing a marker line or ending inside an unclosed code fence, is skipped/refused with an error and not written.
+- Only the block between the exact `HERDR-CONTEXT:BEGIN` / `END` lines is replaced. A marker is a line that is exactly `<!-- HERDR-CONTEXT:BEGIN (generated; edit herdr.md instead) -->` (or the bare `BEGIN` form) or `<!-- HERDR-CONTEXT:END -->`, at column 0, outside fenced code blocks (``` or ~~~). Indented or fenced marker-looking lines are plain text. A target with a second pair, an END before BEGIN, an unmatched marker, a column-0 line that starts like a marker but isn't exact, or an unclosed code fence that may hide a marker is skipped with an error and not written. `herdr.md` itself must not contain a column-0 marker outside a fence or end inside an open fence; the panel checks this before it replaces the source. After splicing, the result is re-scanned and written only if it holds exactly one valid pair.
 - The first time, the block goes at the top and your text stays below it, separated by one blank line. CRLF is kept only when the file is mostly CRLF.
 - Symlinked targets are followed: the real file is replaced and the link stays.
-- An older unmanaged Claude import (the line `# Herdr shared context (shared with every agent)` directly followed by an `@…herdr.md` line) is removed from `CLAUDE.md`; nothing else is.
+- In the `claude_import` file only: an older unmanaged import (the line `# Herdr shared context (shared with every agent)` directly followed by an `@path` line that points at the current source or ends in `/.herdr-hesaplar/herdr.md` or `/.herdr-md/herdr.md`) is removed; nothing else is, and other agent files are never touched this way.
 - Just before replacing a target, `sync.py` checks that it did not change since it was read and merges again once if it did. This narrows the window; an editor that doesn't use our lock can still race in the last milliseconds. On Windows a replace blocked by another program is retried for a moment, then reported.
-- If the panel saves `herdr.md` but syncing some agents fails, the save still counts (the panel shows "N failed"); fix the cause and press Sync.
+- The panel's Save only writes `herdr.md`; it then runs `sync.py` as a separate step ("Saved · syncing…"). If that sync fails or times out, the save still counts; fix the cause and press Sync.
+
+### Known limits
+
+- An external editor that doesn't use our lock and writes a target in the last milliseconds of a sync can still lose that edit (the check narrows the window, it can't close it).
+- Swapping a symlink of the source while a save is running is not detected beyond the path check.
+- Sources over 2 MiB are refused (and the panel can't open a source whose JSON form doesn't fit Herdr's output limit).
 
 ## Files
 

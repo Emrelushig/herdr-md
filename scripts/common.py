@@ -61,7 +61,7 @@ def sha(text):
 
 # ---- text files: keep BOM and newline style -------------------------------------------------
 
-MAX_SOURCE = 4 * 1024 * 1024  # the panel and store.py refuse bigger sources with a clear error
+MAX_SOURCE = 2 * 1024 * 1024  # bigger sources/drafts are refused (the panel reads them through a 8 MiB pipe)
 
 
 class ChangedError(OSError):
@@ -72,33 +72,50 @@ class Doc:
     """Text of a file plus how it was stored (BOM, newline), so a rewrite keeps the format.
     `raw` is the exact bytes read (None if the file did not exist), for write_doc(check=True)."""
 
-    def __init__(self, text="", bom=False, newline="\n", exists=False, raw=None):
-        self.text, self.bom, self.newline, self.exists, self.raw = text, bom, newline, exists, raw
+    def __init__(self, text="", bom=False, newline="\n", exists=False, raw=None, path=None):
+        self.text, self.bom, self.newline, self.exists, self.raw, self.path = text, bom, newline, exists, raw, path
 
 
-def read_doc(path):
-    """Read through symlinks (the real file is what gets replaced later)."""
-    path = os.path.realpath(path)
-    if not os.path.exists(path):
-        return Doc()
-    with open(path, "rb") as f:
-        raw = f.read()
+def _decode(raw, path):
     bom = raw.startswith(b"\xef\xbb\xbf")
     data = raw.decode("utf-8-sig")
     crlf = data.count("\r\n")
     newline = "\r\n" if crlf > data.count("\n") - crlf else "\n"  # CRLF only when it dominates
-    return Doc(data.replace("\r\n", "\n"), bom, newline, True, raw)
+    return Doc(data.replace("\r\n", "\n"), bom, newline, True, raw, path)
+
+
+def read_doc(path):
+    """Read a target through symlinks (the real file is what gets replaced later).
+    A missing file gives an empty Doc: fine for targets, never use it for the source (see read_file)."""
+    path = os.path.realpath(path)
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return Doc(path=path)
+    return _decode(raw, path)
+
+
+def read_file(real, limit=MAX_SOURCE):
+    """Open `real` once and read at most limit+1 bytes. Missing file or over the limit is an error,
+    never an empty stand-in."""
+    try:
+        with open(real, "rb") as f:
+            raw = f.read(limit + 1)
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        raise FileNotFoundError(f"source {real} not found; nothing was changed") from None
+    if len(raw) > limit:
+        raise ValueError(f"{real} is over the {limit // 1048576} MiB limit")
+    return _decode(raw, real)
+
+
+def source_real(cfg):
+    """The resolved source path, computed once and used for read, sha and write."""
+    return os.path.realpath(source_path(cfg))
 
 
 def read_source(cfg, limit=MAX_SOURCE):
-    """The source file, or a clear error if it is missing or too big (never an empty stand-in)."""
-    path = source_path(cfg)
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"source {path} not found; nothing was changed")
-    size = os.path.getsize(path)
-    if size > limit:
-        raise ValueError(f"source {path} is {size / 1048576:.1f} MiB, over the {limit // 1048576} MiB limit")
-    return read_doc(path)
+    return read_file(source_real(cfg), limit)
 
 
 def _current_bytes(path):
@@ -109,16 +126,19 @@ def _current_bytes(path):
         return None
 
 
-def write_doc(path, text, like=None, check=False):
+def write_doc(path, text, like=None, check=False, limit=None):
     """Atomically replace `path` (symlinks are followed) with `text` (LF inside), restoring the
-    BOM/newline style of `like`. With check=True, `like` must come from read_doc and the file is
-    re-read just before the replace; ChangedError if someone else changed it in between.
-    That narrows the race window; a program that ignores our lock can still win the last milliseconds."""
+    BOM/newline style of `like`. With check=True, `like` must come from read_doc/read_file and the
+    file is re-read right before EVERY replace attempt; ChangedError if it changed in between.
+    `limit` caps the final byte size (after BOM/CRLF). This narrows the race window; a program that
+    ignores our lock can still win the last milliseconds."""
     like = like or Doc()
     data = text.replace("\r\n", "\n")
     if like.newline == "\r\n":
         data = data.replace("\n", "\r\n")
     raw = (b"\xef\xbb\xbf" if like.bom else b"") + data.encode("utf-8")
+    if limit is not None and len(raw) > limit:
+        raise ValueError(f"result would be {len(raw) / 1048576:.1f} MiB, over the {limit // 1048576} MiB limit; not written")
     real = os.path.realpath(path)
     fd, tmp = tempfile.mkstemp(prefix=".herdr-md-", dir=os.path.dirname(real))
     try:
@@ -131,23 +151,27 @@ def write_doc(path, text, like=None, check=False):
                 os.chmod(tmp, os.stat(real).st_mode & 0o7777)
             except OSError:
                 pass
-        if check and _current_bytes(real) != like.raw:
-            raise ChangedError(f"{real} changed while it was being updated")
-        _replace(tmp, real)
+        _replace(tmp, real, like.raw if check else False)
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(tmp)
         raise
 
 
-def _replace(tmp, real, tries=10):
-    """os.replace, retried briefly: on Windows another program holding the file open makes it fail."""
+def _replace(tmp, real, expect=False, tries=10):
+    """os.replace with the expected bytes verified right before every attempt (expect=False: no
+    check). Retried briefly only for a Windows sharing/access violation (another program has the
+    file open); any other PermissionError is final."""
     import time
     for n in range(tries):
+        if expect is not False and _current_bytes(real) != expect:
+            raise ChangedError(f"{real} changed while it was being updated")
         try:
             os.replace(tmp, real)
             return
-        except PermissionError:
+        except PermissionError as e:
+            if getattr(e, "winerror", None) not in (5, 32, 33):
+                raise OSError(f"cannot replace {real}: {e}") from None
             if n == tries - 1:
                 raise OSError(f"cannot replace {real}: another program has it open; try again") from None
             time.sleep(0.05 * (n + 1))
