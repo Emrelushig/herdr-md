@@ -19,11 +19,13 @@ The text is re-scanned after splicing and only written if it holds exactly one v
     python sync.py --list     # show which targets exist
 """
 import glob
+import io
 import os
 import re
 import sys
 
-from common import ChangedError, config, expand, locked, read_doc, read_source, source_path, source_real, stdout_utf8, write_doc
+from common import (ChangedError, config, dominant_newline, expand, locked, read_doc, read_source,
+                    source_path, source_real, stdout_utf8, write_doc)
 
 BEGIN = "<!-- HERDR-CONTEXT:BEGIN (generated; edit herdr.md instead) -->"
 END = "<!-- HERDR-CONTEXT:END -->"
@@ -71,9 +73,6 @@ def trim_log(text, keep):
 BEGIN_RE = re.compile(r"^<!-- HERDR-CONTEXT:BEGIN(?: \(generated; edit herdr\.md instead\))? -->$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 PREFIX = "<!-- HERDR-CONTEXT:"
-LEGACY_HEAD = "# Herdr shared context (shared with every agent)"
-LEGACY_IMPORT = re.compile(r"^@(\S.*)$")
-LEGACY_SUFFIXES = ("/.herdr-hesaplar/herdr.md", "/.herdr-md/herdr.md")
 
 
 def fenced_lines(lines):
@@ -124,51 +123,22 @@ def prepare_body(text, cfg):
     return body
 
 
-def drop_legacy(lines, source):
-    """Remove the old unmanaged Claude import pair (heading line directly followed by an @path line
-    that points at the current source or at an old default herdr.md location) outside the managed
-    block and outside code fences, plus one blank line after it. Used for the Claude target only."""
-    marks, _ = scan(lines)
-    begin = next((n for n, k in marks if k == "begin"), None)
-    end = next((n for n, k in marks if k == "end"), None)
-    skip, _ = fenced_lines(lines)
-    if begin is not None and end is not None:
-        skip |= set(range(begin, end + 1))
-    src = os.path.normcase(os.path.realpath(source))
-
-    def ours(line):
-        m = LEGACY_IMPORT.match(line.rstrip())
-        if not m:
-            return False
-        p = m.group(1).replace("\\ ", " ")
-        real = os.path.realpath(os.path.expanduser(p))
-        return os.path.normcase(real) == src or real.replace("\\", "/").endswith(LEGACY_SUFFIXES)
-
-    out, n = [], 0
-    while n < len(lines):
-        if (n + 1 < len(lines) and lines[n].rstrip() == LEGACY_HEAD and n not in skip and n + 1 not in skip
-                and ours(lines[n + 1])):
-            n += 2
-            if n < len(lines) and lines[n].strip() == "":
-                n += 1
-            continue
-        out.append(lines[n])
-        n += 1
-    return out
+def scan_target(lines):
+    """Scan preserved target lines without their LF or CRLF terminators."""
+    return scan([line[:-2] if line.endswith("\r\n") else line.rstrip("\n") for line in lines])
 
 
 def verify(text):
-    marks, _ = scan(text.split("\n"))
+    marks, _ = scan_target(io.StringIO(text, newline="\n"))
     if [k for _, k in marks] != ["begin", "end"]:
         raise MarkerError("internal check failed: the result would not hold exactly one valid marker pair; nothing was written")
 
 
-def splice(old, body, legacy_source=None):
+def splice(old, body):
     """Put `body` between the markers in `old` (see the module docstring for the marker rules)."""
-    lines = old.split("\n")
-    if legacy_source:
-        lines = drop_legacy(lines, legacy_source)
-    marks, opened = scan(lines)
+    # Split on LF only and keep the original line endings for the splice.
+    lines = io.StringIO(old, newline="\n").readlines()
+    marks, opened = scan_target(lines)
     if opened is not None and any(x.startswith(PREFIX) for x in lines[opened:]):
         raise MarkerError("a code fence in the file is never closed and may hide the HERDR-CONTEXT markers; "
                           "close it by hand, nothing was written")
@@ -176,25 +146,31 @@ def splice(old, body, legacy_source=None):
     ends = [n for n, k in marks if k == "end"]
     bad = [n for n, k in marks if k == "bad"]
     block = [BEGIN] + body.split("\n") + [END]
+    newline = dominant_newline(old)
     if not marks:
-        rest = "\n".join(lines).lstrip("\n")  # the user's text stays as it was, one blank line apart
-        new = "\n".join(block) + ("\n\n" + rest if rest.strip() else "\n")
+        new = newline.join(block) + newline * 2 + old
     else:
         if bad or len(begins) != 1 or len(ends) != 1 or begins[0] > ends[0]:
             raise MarkerError(f"found {len(begins)} BEGIN and {len(ends)} END markers"
                               + (f" and {len(bad)} malformed HERDR-CONTEXT line(s)" if bad else "")
                               + " (expected one ordered pair); fix the file by hand, nothing was written")
-        new = "\n".join(lines[:begins[0]] + block + lines[ends[0] + 1:])
+        begin, end = begins[0], ends[0]
+        tail = lines[end][len(END):]  # Preserve the END line's separator, including EOF.
+        existing = "".join(lines[begin:end]) + END
+        # Replacing a differently sized block can shift the file's dominant style.
+        if existing in ("\n".join(block), "\r\n".join(block)):
+            return old
+        new = "".join(lines[:begin]) + newline.join(block) + tail + "".join(lines[end + 1:])
     verify(new)
     return new
 
 
-def write_target(path, body, legacy_source=None):
+def write_target(path, body):
     """Update one target. If it changes between our read and the replace (an editor saved it),
     merge again from the fresh text once; if that also races, skip it with an error."""
     for attempt in (1, 2):
-        doc = read_doc(path)
-        new = splice(doc.text, body, legacy_source)
+        doc = read_doc(path, preserve_newlines=True)
+        new = splice(doc.text, body)
         if new == doc.text:
             return False
         try:
@@ -220,10 +196,10 @@ def run(cfg=None):
     doc = read_source(cfg)  # missing/oversized/vanished source raises before any target is touched
     body = prepare_body(doc.text, cfg)
     claude = expand(cfg["claude_import"]) if cfg.get("claude_import") else None
-    jobs = [(p, body, None) for p in targets(cfg)]
+    jobs = [(p, body) for p in targets(cfg)]
     if claude and os.path.isdir(os.path.dirname(claude)):
         jobs.append((claude, "# Herdr shared context (live import, shared with every agent)\n"
-                     + claude_line(source_path(cfg)), src_real))
+                     + claude_line(source_path(cfg))))
     for path in [j[0] for j in jobs] + ([claude] if claude else []):
         if os.path.normcase(os.path.realpath(path)) == os.path.normcase(src_real):
             raise ValueError(f"config error: {path} resolves to the source file {src_real}; "
@@ -235,9 +211,9 @@ def run(cfg=None):
             seen.add(key)
             unique.append(job)
     changed, errors = 0, []
-    for path, b, legacy in unique:
+    for path, b in unique:
         try:
-            changed += write_target(path, b, legacy)
+            changed += write_target(path, b)
         except Exception as e:  # one bad target must not stop the others
             errors.append(f"{path}: {e}")
     return len(unique), changed, errors

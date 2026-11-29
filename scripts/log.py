@@ -90,7 +90,7 @@ def main():
             a, b = section(lines, LOG)
             first = next((n for n in range(a, b) if lines[n].startswith("- ")), a)
             lines.insert(first, entry + note)
-        write_doc(source, "\n".join(lines), like=doc)
+        write_doc(source, "\n".join(lines), like=doc, source_style=True)
     print("ok")
 
 

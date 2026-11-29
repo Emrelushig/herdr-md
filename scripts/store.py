@@ -86,7 +86,7 @@ def save(cfg, draft_path, loaded_path, expected_sha):
             if source_real(cfg) != real:  # link swapped while we were checking
                 return out({"conflict": True, "reason": "the source file changed", "sha": ""}, 3)
             try:
-                write_doc(real, draft.text, like=cur, check=True, limit=MAX_SOURCE)
+                write_doc(real, draft.text, like=cur, check=True, limit=MAX_SOURCE, source_style=True)
             except ChangedError:
                 try:
                     return out({"conflict": True, "sha": sha(read_file(real).text)}, 3)

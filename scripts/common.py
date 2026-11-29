@@ -76,15 +76,20 @@ class Doc:
         self.text, self.bom, self.newline, self.exists, self.raw, self.path = text, bom, newline, exists, raw, path
 
 
-def _decode(raw, path):
+def dominant_newline(text):
+    crlf = text.count("\r\n")
+    return "\r\n" if crlf > text.count("\n") - crlf else "\n"
+
+
+def _decode(raw, path, preserve_newlines=False):
     bom = raw.startswith(b"\xef\xbb\xbf")
     data = raw.decode("utf-8-sig")
-    crlf = data.count("\r\n")
-    newline = "\r\n" if crlf > data.count("\n") - crlf else "\n"  # CRLF only when it dominates
-    return Doc(data.replace("\r\n", "\n"), bom, newline, True, raw, path)
+    newline = dominant_newline(data)
+    text = data if preserve_newlines else data.replace("\r\n", "\n")
+    return Doc(text, bom, newline, True, raw, path)
 
 
-def read_doc(path):
+def read_doc(path, *, preserve_newlines=False):
     """Read a target through symlinks (the real file is what gets replaced later).
     A missing file gives an empty Doc: fine for targets, never use it for the source (see read_file)."""
     path = os.path.realpath(path)
@@ -93,7 +98,7 @@ def read_doc(path):
             raw = f.read()
     except FileNotFoundError:
         return Doc(path=path)
-    return _decode(raw, path)
+    return _decode(raw, path, preserve_newlines)
 
 
 def read_file(real, limit=MAX_SOURCE):
@@ -126,17 +131,17 @@ def _current_bytes(path):
         return None
 
 
-def write_doc(path, text, like=None, check=False, limit=None):
-    """Atomically replace `path` (symlinks are followed) with `text` (LF inside), restoring the
-    BOM/newline style of `like`. With check=True, `like` must come from read_doc/read_file and the
+def write_doc(path, text, like=None, check=False, limit=None, *, source_style=False):
+    """Atomically replace `path` (symlinks are followed), preserving the BOM of `like`.
+    Keep the supplied newlines unless source_style=True, which applies the source's dominant style.
+    With check=True, `like` must come from read_doc/read_file and the
     file is re-read right before EVERY replace attempt; ChangedError if it changed in between.
     `limit` caps the final byte size (after BOM/CRLF). This narrows the race window; a program that
     ignores our lock can still win the last milliseconds."""
     like = like or Doc()
-    data = text.replace("\r\n", "\n")
-    if like.newline == "\r\n":
-        data = data.replace("\n", "\r\n")
-    raw = (b"\xef\xbb\xbf" if like.bom else b"") + data.encode("utf-8")
+    if source_style:
+        text = text.replace("\r\n", "\n").replace("\n", like.newline)
+    raw = (b"\xef\xbb\xbf" if like.bom else b"") + text.encode("utf-8")
     if limit is not None and len(raw) > limit:
         raise ValueError(f"result would be {len(raw) / 1048576:.1f} MiB, over the {limit // 1048576} MiB limit; not written")
     real = os.path.realpath(path)

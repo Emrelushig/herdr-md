@@ -93,11 +93,12 @@ Run `python ~/.herdr-md/sync.py` from your agent launchers so each agent starts 
 ### How targets are updated
 
 - Only the block between the exact `HERDR-CONTEXT:BEGIN` / `END` lines is replaced. A marker is a line that is exactly `<!-- HERDR-CONTEXT:BEGIN (generated; edit herdr.md instead) -->` (or the bare `BEGIN` form) or `<!-- HERDR-CONTEXT:END -->`, at column 0, outside fenced code blocks (``` or ~~~). Indented or fenced marker-looking lines are plain text. A target with a second pair, an END before BEGIN, an unmatched marker, a column-0 line that starts like a marker but isn't exact, or an unclosed code fence that may hide a marker is skipped with an error and not written. `herdr.md` itself must not contain a column-0 marker outside a fence or end inside an open fence; the panel checks this before it replaces the source. After splicing, the result is re-scanned and written only if it holds exactly one valid pair.
-- The first time, the block goes at the top and your text stays below it, separated by one blank line. CRLF is kept only when the file is mostly CRLF.
+- The first sync inserts the block and one blank line before your original content. Sync preserves the BOM and every byte outside the block, including mixed line endings and existing blank lines. Generated block lines use the target's dominant newline style.
 - Symlinked targets are followed: the real file is replaced and the link stays.
-- In the `claude_import` file only: an older unmanaged import (the line `# Herdr shared context (shared with every agent)` directly followed by an `@path` line that points at the current source or ends in `/.herdr-hesaplar/herdr.md` or `/.herdr-md/herdr.md`) is removed; nothing else is, and other agent files are never touched this way.
 - Just before replacing a target, `sync.py` checks that it did not change since it was read and merges again once if it did. This narrows the window; an editor that doesn't use our lock can still race in the last milliseconds. On Windows a replace blocked by another program is retried for a moment, then reported.
 - The panel's Save only writes `herdr.md`; it then runs `sync.py` as a separate step ("Saved · syncing…"). If that sync fails or times out, the save still counts; fix the cause and press Sync.
+
+If you used an early version, open `CLAUDE.md` and delete the old unmanaged `# Herdr shared context (shared with every agent)` heading and the `@…herdr.md` line immediately below it once. Keep the live import inside the managed block.
 
 ### Known limits
 
@@ -116,7 +117,10 @@ scripts/common.py  config, OS lock, atomic format-preserving writes
 scripts/herdr.md   template
 scripts/config.json
 install.sh, install.ps1
+tests/             regression suite and subprocess test drivers
 ```
+
+Run the regression suite from the repository with `python -I tests/test_herdrmd.py`.
 
 ## License
 
